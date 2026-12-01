@@ -1,0 +1,47 @@
+name: Datos de carreteras
+
+on:
+  schedule:
+    - cron: '0 3 * * 1'   # cada lunes a las 03:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Instalar pyosmium
+        run: pip install osmium
+
+      - name: Descargar mapa de Cataluña (Geofabrik)
+        run: curl -L --fail --retry 3 -o cataluna.osm.pbf https://download.geofabrik.de/europe/spain/cataluna-latest.osm.pbf
+
+      - name: Generar roads.bin y meta.json
+        run: python build_roads.py cataluna.osm.pbf .
+
+      - name: Publicar en la release data-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view data-latest >/dev/null 2>&1 || gh release create data-latest --title "Datos de carreteras" --notes "Generado automáticamente a partir de OpenStreetMap. © colaboradores de OpenStreetMap, licencia ODbL."
+          gh release upload data-latest roads.bin meta.json --clobber
+
+      - name: Registrar la ejecución (evita que GitHub desactive el programador)
+        run: |
+          date -u +"%Y-%m-%d" > last_update.txt
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add last_update.txt
+          git commit -m "Actualización de datos" || true
+          git push || true
