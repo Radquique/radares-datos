@@ -21,8 +21,8 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Instalar pyosmium
-        run: pip install osmium
+      - name: Instalar dependencias
+        run: pip install osmium pyproj
 
       - name: Descargar mapa de Cataluña (Geofabrik)
         run: curl -L --fail --retry 3 -o cataluna.osm.pbf https://download.geofabrik.de/europe/spain/cataluna-latest.osm.pbf
@@ -30,12 +30,15 @@ jobs:
       - name: Generar roads.bin y meta.json
         run: python build_roads.py cataluna.osm.pbf .
 
+      - name: Generar radars.json (SCT + OpenStreetMap)
+        run: python build_radars.py cataluna.osm.pbf .
+
       - name: Publicar en la release data-latest
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view data-latest >/dev/null 2>&1 || gh release create data-latest --title "Datos de carreteras" --notes "Generado automáticamente a partir de OpenStreetMap. © colaboradores de OpenStreetMap, licencia ODbL."
-          gh release upload data-latest roads.bin meta.json --clobber
+          gh release upload data-latest roads.bin radars.json meta.json --clobber
 
       - name: Registrar la ejecución (evita que GitHub desactive el programador)
         run: |
