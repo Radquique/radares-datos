@@ -7,3 +7,6 @@ lo convierte a un formato compacto (`roads.bin`) y lo publica en la release `dat
 junto con `meta.json` (versión y tamaño).
 
 Datos: © colaboradores de OpenStreetMap, licencia ODbL (https://www.openstreetmap.org/copyright).
+
+Además genera `radars.json` con los radares fijos: los del Servei Català de Trànsit (datos abiertos,
+dataset `re3y-fftf`) más los etiquetados en OpenStreetMap que no estén ya en el listado del SCT.
