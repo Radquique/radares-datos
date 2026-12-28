@@ -38,8 +38,46 @@ def in_catalonia(lat, lon):
     return lat is not None and lon is not None and 40.4 <= lat <= 43.0 and 0.0 <= lon <= 3.5
 
 
+FLOAT_RE = re.compile(r"-?\d+(?:[.,]\d+)?")
+
+
+def floats_in(text):
+    out = []
+    for m in FLOAT_RE.finditer(text or ""):
+        try:
+            out.append(float(m.group(0).replace(",", ".")))
+        except ValueError:
+            pass
+    return out
+
+
+def find_latlon_anywhere(r):
+    """Último recurso: busca en cualquier columna una pareja que parezca latitud/longitud."""
+    for v in r.values():
+        nums = floats_in(v)
+        for i in range(len(nums) - 1):
+            a, b = nums[i], nums[i + 1]
+            if in_catalonia(a, b):
+                return a, b          # lat, lon
+            if in_catalonia(b, a):
+                return b, a          # lon, lat
+    return None, None
+
+
+def find_utm_anywhere(r):
+    """Último recurso: dos columnas con valores de UTM 31N (x 250 000-550 000, y 4 400 000-4 800 000)."""
+    x = y = None
+    for v in r.values():
+        for n in floats_in(v):
+            if x is None and 250_000 <= n <= 550_000:
+                x = n
+            elif y is None and 4_400_000 <= n <= 4_800_000:
+                y = n
+    return x, y
+
+
 def parse_sct_rows(rows):
-    """Detecta las columnas por su nombre. Devuelve lista de radares."""
+    """Detecta las columnas por su nombre y, si no basta, por el aspecto de los valores."""
     out = []
     transformer = None
     for row in rows:
@@ -69,29 +107,35 @@ def parse_sct_rows(rows):
         if not in_catalonia(lat, lon):
             x = y = None
             for k, v in r.items():
-                kk = k.replace("_", "")
-                if x is None and (kk in ("x", "utmx", "coordx", "coordenadax") or kk.endswith("x") and "utm" in kk):
+                kk = k.replace("_", "").replace(" ", "")
+                if x is None and ("coordx" in kk or "utmx" in kk or "xutm" in kk or kk in ("x", "coordenadax")):
                     x = num(v)
-                if y is None and (kk in ("y", "utmy", "coordy", "coordenaday") or kk.endswith("y") and "utm" in kk):
+                if y is None and ("coordy" in kk or "utmy" in kk or "yutm" in kk or kk in ("y", "coordenaday")):
                     y = num(v)
+            if x is None or y is None:
+                x, y = find_utm_anywhere(r)
             if x is not None and y is not None:
                 if transformer is None:
                     from pyproj import Transformer
                     transformer = Transformer.from_crs(25831, 4326, always_xy=True)
                 lon, lat = transformer.transform(x, y)
 
+        # 4) cualquier pareja de números que parezca latitud/longitud
+        if not in_catalonia(lat, lon):
+            lat, lon = find_latlon_anywhere(r)
+
         if not in_catalonia(lat, lon):
             continue
 
         limit = -1
         for k, v in r.items():
-            if "velocitat" in k or k in ("limit", "vel", "velocidad"):
+            if "velocitat" in k or "vel" in k or k in ("limit", "vmax", "velocidad"):
                 n = num(v)
                 if n and 10 <= n <= 140:
                     limit = int(n)
                     break
 
-        via = next((v for k, v in r.items() if k in ("via", "carretera", "vial") and v), "")
+        via = next((v for k, v in r.items() if k in ("via", "carretera", "vial", "ctra") and v), "")
         pk = next((v for k, v in r.items() if k.startswith("pk") and v), "")
         name = (via + (" PK " + pk if pk else "")).strip()
         out.append({"lat": round(lat, 6), "lon": round(lon, 6), "limit": limit, "name": name, "src": "sct"})
@@ -101,11 +145,14 @@ def parse_sct_rows(rows):
 def fetch_sct():
     req = urllib.request.Request(SCT_URL, headers={"User-Agent": "radares-datos"})
     with urllib.request.urlopen(req, timeout=90) as resp:
+        print("SCT: HTTP", resp.status, "| tipo:", resp.headers.get("Content-Type"))
         text = resp.read().decode("utf-8-sig")
     rows = list(csv.DictReader(io.StringIO(text)))
     print("SCT: filas =", len(rows), "| columnas =", list(rows[0].keys()) if rows else "(vacío)")
-    if rows:
-        print("SCT: primera fila =", rows[0])
+    for row in rows[:3]:
+        print("SCT: ejemplo =", row)
+    if not rows:
+        print("SCT: respuesta (primeros 300 caracteres) =", text[:300])
     return parse_sct_rows(rows)
 
 
