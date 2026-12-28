@@ -2,7 +2,7 @@ name: Datos de carreteras
 
 on:
   schedule:
-    - cron: '0 3 * * 1'   # cada lunes a las 03:00 UTC
+    - cron: '0 3 1 * *'   # el día 1 de cada mes (las carreteras cambian poco)
   workflow_dispatch:
 
 permissions:
@@ -24,27 +24,53 @@ jobs:
       - name: Instalar dependencias
         run: pip install osmium pyproj
 
-      - name: Descargar mapa de Cataluña (Geofabrik)
-        run: curl -L --fail --retry 3 -o cataluna.osm.pbf https://download.geofabrik.de/europe/spain/cataluna-latest.osm.pbf
+      - name: Descargar mapa de Cataluña (prueba varios servidores)
+        id: dl
+        run: |
+          ok=false
+          for url in \
+            "https://download.geofabrik.de/europe/spain/cataluna-latest.osm.pbf" \
+            "https://new.download.geofabrik.de/europe/spain/cataluna/cataluna-latest.osm.pbf" \
+            "https://ftp5.gwdg.de/pub/misc/openstreetmap/download.geofabrik.de/europe/spain/cataluna-latest.osm.pbf"; do
+            echo "Probando $url"
+            if curl -L --fail --connect-timeout 20 --max-time 1500 --retry 2 -o cataluna.osm.pbf "$url"; then
+              echo "Descargado desde $url"
+              ok=true
+              break
+            fi
+          done
+          echo "ok=$ok" >> "$GITHUB_OUTPUT"
 
-      - name: Generar roads.bin y meta.json
-        run: python build_roads.py cataluna.osm.pbf .
+      - name: Con mapa nuevo - generar carreteras y radares
+        if: steps.dl.outputs.ok == 'true'
+        run: |
+          python build_roads.py cataluna.osm.pbf .
+          python build_radars.py cataluna.osm.pbf .
 
-      - name: Generar radars.json (SCT + OpenStreetMap)
-        run: python build_radars.py cataluna.osm.pbf .
+      - name: Sin mapa nuevo - renovar solo los radares
+        if: steps.dl.outputs.ok != 'true'
+        run: |
+          BASE=https://github.com/${{ github.repository }}/releases/download/data-latest
+          curl -L --fail -o meta.json $BASE/meta.json
+          curl -L --fail -o old_radars.json $BASE/radars.json
+          python build_radars.py - . old_radars.json
 
       - name: Publicar en la release data-latest
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view data-latest >/dev/null 2>&1 || gh release create data-latest --title "Datos de carreteras" --notes "Generado automáticamente a partir de OpenStreetMap. © colaboradores de OpenStreetMap, licencia ODbL."
-          gh release upload data-latest roads.bin radars.json meta.json --clobber
+          if [ "${{ steps.dl.outputs.ok }}" = "true" ]; then
+            gh release upload data-latest roads.bin radars.json meta.json --clobber
+          else
+            gh release upload data-latest radars.json meta.json --clobber
+          fi
 
       - name: Registrar la ejecución (evita que GitHub desactive el programador)
+        if: always()
         run: |
           date -u +"%Y-%m-%d" > last_update.txt
           git config user.name "github-actions"
-          git config user.email "github-actions@users.noreply.github.com"
           git add last_update.txt
-          git commit -m "Actualización de datos" || true
+          git -c user.email="github-actions@users.noreply.github.com" commit -m "Actualización de datos" || true
           git push || true
