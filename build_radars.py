@@ -149,14 +149,24 @@ def merge(sct, osm):
     return out, added
 
 
+def load_reused_osm(path):
+    """Radares de OpenStreetMap de una versión anterior (si no hay mapa nuevo que leer)."""
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    return [c for c in data if c.get("src") == "osm"]
+
+
 def main():
-    pbf = sys.argv[1] if len(sys.argv) > 1 else None
+    # Uso: build_radars.py <extracto.osm.pbf | -> [directorio_salida] [radars_anterior.json]
+    pbf = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] != "-" else None
     out_dir = sys.argv[2] if len(sys.argv) > 2 else "."
+    reuse = sys.argv[3] if len(sys.argv) > 3 else None
 
     try:
         sct = fetch_sct()
+        print("SCT: radares válidos =", len(sct))
     except Exception as e:  # no se detiene el proceso si falla el SCT
-        print("AVISO: no se pudo leer el SCT:", e)
+        print("AVISO: no se pudo leer el SCT:", repr(e))
         sct = []
 
     osm = []
@@ -164,6 +174,9 @@ def main():
         h = CameraHandler()
         h.apply_file(pbf)
         osm = h.cams
+    elif reuse:
+        osm = load_reused_osm(reuse)
+        print("Sin mapa nuevo: se reutilizan los radares de OpenStreetMap anteriores:", len(osm))
 
     radars, added = merge(sct, osm)
     print(f"Radares: SCT={len(sct)}  OSM={len(osm)} (nuevos {added})  total={len(radars)}")
