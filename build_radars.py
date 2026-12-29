@@ -11,6 +11,7 @@ import csv
 import io
 import json
 import math
+import os
 import re
 import sys
 import urllib.request
@@ -19,7 +20,17 @@ import osmium
 
 from build_roads import parse_maxspeed
 
-SCT_URL = "https://analisi.transparenciacatalunya.cat/resource/re3y-fftf.csv?$limit=5000"
+SCT_URLS = [
+    "https://analisi.transparenciacatalunya.cat/resource/re3y-fftf.csv?$limit=5000",
+    "https://analisi.transparenciacatalunya.cat/api/views/re3y-fftf/rows.csv?accessType=DOWNLOAD",
+]
+SCT_LOCAL_TXT = "sct_radars.txt"   # listado oficial del SCT (Via, PK, Velocitat, X, Y en ETRS89 UTM 31N)
+SCT_LOCAL = "sct_radars.csv"   # copia descargada a mano; si existe, se usa en lugar de internet
+BROWSER_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+    "Accept": "text/csv,application/json;q=0.9,*/*;q=0.8",
+    "Accept-Language": "ca,es;q=0.9,en;q=0.5",
+}
 DEDUP_M = 150.0
 
 
@@ -142,12 +153,90 @@ def parse_sct_rows(rows):
     return out
 
 
+def rows_from_csv_text(text):
+    first_line = text.split("\n", 1)[0]
+    delimiter = ";" if first_line.count(";") > first_line.count(",") else ","
+    return list(csv.DictReader(io.StringIO(text), delimiter=delimiter))
+
+
+def utm_part(text, int_digits):
+    """Recupera una coordenada UTM aunque la coma decimal esté mal puesta o falte
+    (por ejemplo '3401992,722' o '457695385'): las x tienen 6 cifras enteras y las y, 7."""
+    d = re.sub(r"[^\d]", "", text)
+    if len(d) <= int_digits:
+        return None
+    return float(d[:int_digits] + "." + d[int_digits:])
+
+
+def parse_sct_txt(text):
+    """Listado oficial del SCT: columnas Via, PK, Velocitat, X, Y (ETRS89 UTM 31N)."""
+    from pyproj import Transformer
+    transformer = Transformer.from_crs(25831, 4326, always_xy=True)
+    out, repaired, dropped = [], 0, []
+    started = False
+    for line in text.splitlines():
+        if re.match(r"\s*Via\s+PK\s+Velocitat", line):
+            started = True
+            continue
+        if not started or not line.strip():
+            continue
+        t = line.split()
+        if len(t) < 5:
+            dropped.append(line.strip())
+            continue
+        via, pk = t[0], " ".join(t[1:-3])
+        try:
+            speed = int(t[-3])
+        except ValueError:
+            speed = -1
+        sx, sy = t[-2], t[-1]
+        x, y = utm_part(sx, 6), utm_part(sy, 7)
+        if x is None or y is None or not (250_000 <= x <= 550_000 and 4_400_000 <= y <= 4_800_000):
+            dropped.append(f"{via} {pk} ({sx} {sy})")
+            continue
+        if not (re.fullmatch(r"\d{6},\d+", sx) and re.fullmatch(r"\d{7},\d+", sy)):
+            repaired += 1
+        lon, lat = transformer.transform(x, y)
+        if not in_catalonia(lat, lon):
+            dropped.append(f"{via} {pk} (fuera de Cataluña)")
+            continue
+        limit = speed if 10 <= speed <= 140 else -1
+        out.append({"lat": round(lat, 6), "lon": round(lon, 6), "limit": limit,
+                    "name": f"{via} {pk}".strip(), "src": "sct"})
+    print(f"SCT (txt): válidos={len(out)} | con coordenadas reparadas={repaired} | descartados={len(dropped)}")
+    for d in dropped:
+        print("SCT (txt): descartado ->", d)
+    return out
+
+
 def fetch_sct():
-    req = urllib.request.Request(SCT_URL, headers={"User-Agent": "radares-datos"})
-    with urllib.request.urlopen(req, timeout=90) as resp:
-        print("SCT: HTTP", resp.status, "| tipo:", resp.headers.get("Content-Type"))
-        text = resp.read().decode("utf-8-sig")
-    rows = list(csv.DictReader(io.StringIO(text)))
+    if os.path.exists(SCT_LOCAL_TXT):
+        print(f"SCT: usando el archivo local {SCT_LOCAL_TXT}")
+        with open(SCT_LOCAL_TXT, encoding="utf-8-sig", errors="replace") as f:
+            return parse_sct_txt(f.read())
+
+    text = None
+    if os.path.exists(SCT_LOCAL):
+        with open(SCT_LOCAL, encoding="utf-8-sig") as f:
+            text = f.read()
+        print(f"SCT: usando el archivo local {SCT_LOCAL}")
+    else:
+        errors = []
+        for url in SCT_URLS:
+            try:
+                req = urllib.request.Request(url, headers=BROWSER_HEADERS)
+                with urllib.request.urlopen(req, timeout=90) as resp:
+                    print("SCT: HTTP", resp.status, "|", url)
+                    text = resp.read().decode("utf-8-sig")
+                break
+            except Exception as e:
+                errors.append(f"{url} -> {e!r}")
+                print("SCT: falló", url, "->", repr(e))
+        if text is None:
+            raise Exception("no se pudo descargar el SCT (" + " | ".join(errors) + "). "
+                            f"Sube el archivo {SCT_LOCAL} al repositorio para usarlo en su lugar.")
+
+    rows = rows_from_csv_text(text)
     print("SCT: filas =", len(rows), "| columnas =", list(rows[0].keys()) if rows else "(vacío)")
     for row in rows[:3]:
         print("SCT: ejemplo =", row)
